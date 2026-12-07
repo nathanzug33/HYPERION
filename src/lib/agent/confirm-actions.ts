@@ -11,11 +11,23 @@ import { buildDcForConsultant, resolveSenderInfo, sendPushEmailAndLog } from "@/
 import { competencesKeywords, formatLocalisation } from "@/lib/push-format";
 import { personnaliserTexte, resolveCiblesEligibles, type CibleEligible } from "@/lib/campagne-prospection";
 
-/** Construit le corps HTML d'un email de prospection : signature + mention
- * de désinscription obligatoire, toujours ajoutée ici (jamais laissée à la
- * charge du modèle ni d'une saisie manuelle) — voir confirmAgentProspectionEmailAction. */
+/** Formule d'appel calculée à partir de la civilité réelle du contact,
+ * jamais laissée au modèle (qui utilisait le prénom, trop familier pour un
+ * prospect inconnu) : "Bonjour M./Mme Nom," ou "Bonjour," si la civilité
+ * n'est pas renseignée. */
+function buildGreeting(civilite: string | null | undefined, nom: string): string {
+  if (civilite === "M") return `Bonjour M. ${nom},`;
+  if (civilite === "MME") return `Bonjour Mme ${nom},`;
+  return "Bonjour,";
+}
+
+/** Construit le corps HTML d'un email de prospection : formule d'appel +
+ * signature + mention de désinscription obligatoire, toutes ajoutées ici
+ * (jamais laissées à la charge du modèle ni d'une saisie manuelle) — voir
+ * confirmAgentProspectionEmailAction. */
 function buildProspectionEmailHtml(
   corps: string,
+  contact: { civilite: string | null; nom: string },
   sender: { name: string; poste: string | null; email: string; telephone: string | null }
 ): string {
   const corpsHtml = corps
@@ -23,7 +35,8 @@ function buildProspectionEmailHtml(
     .map((p) => `<p>${p.replace(/\n/g, "<br/>")}</p>`)
     .join("");
   const signatureLigne = [sender.poste, sender.telephone].filter(Boolean).join(" · ");
-  return `${corpsHtml}
+  return `<p>${buildGreeting(contact.civilite, contact.nom)}</p>
+    ${corpsHtml}
     <p>Cordialement,<br/>${sender.name}${signatureLigne ? `<br/>${signatureLigne}` : ""}${
       sender.email ? `<br/>${sender.email}` : ""
     }</p>
@@ -124,7 +137,7 @@ export async function confirmAgentProspectionEmailAction(params: {
   const sent = await sendGmailMessage(googleAccessToken, {
     to: contact.email,
     subject: params.objet,
-    bodyHtml: buildProspectionEmailHtml(params.corps, sender),
+    bodyHtml: buildProspectionEmailHtml(params.corps, contact, sender),
   });
   if (!sent) return { ok: false, erreur: "Échec de l'envoi (erreur technique Gmail)." };
 
@@ -207,7 +220,7 @@ async function envoyerLotCampagne(
     const sent = await sendGmailMessage(googleAccessToken, {
       to: cibleEligible.email,
       subject: objet,
-      bodyHtml: buildProspectionEmailHtml(corps, sender),
+      bodyHtml: buildProspectionEmailHtml(corps, cible.contact, sender),
     });
 
     if (sent) {

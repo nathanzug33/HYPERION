@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { requireStaff } from "@/lib/guards";
+import { prisma } from "@/lib/prisma";
 import { describeAnthropicError } from "@/lib/ai-dc";
 import { AGENT_TOOLS, executeAgentTool } from "@/lib/agent/tools";
 import { buildAgentSystemPrompt } from "@/lib/agent/system-prompt";
@@ -39,6 +40,13 @@ export async function POST(request: Request) {
     workspaceId ? { defaultHeaders: { "anthropic-workspace-id": workspaceId } } : undefined
   );
 
+  // Poste auto-déclaratif (page profil) : repris pour que l'agent se
+  // présente correctement dans un email de prospection, sans l'inventer.
+  const dbUser = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { poste: true },
+  });
+
   const messages: Anthropic.MessageParam[] = history
     .slice(-MAX_HISTORY_MESSAGES)
     .map((m) => ({ role: m.role, content: m.content }));
@@ -51,7 +59,7 @@ export async function POST(request: Request) {
       const response = await client.messages.create({
         model: "claude-opus-5",
         max_tokens: 2048,
-        system: buildAgentSystemPrompt(session.user),
+        system: buildAgentSystemPrompt({ ...session.user, poste: dbUser?.poste ?? null }),
         tools: AGENT_TOOLS,
         messages,
       });

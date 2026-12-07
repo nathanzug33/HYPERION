@@ -375,7 +375,8 @@ export default function AgentChatWidget() {
                   className="input mb-2 text-xs"
                 />
                 <p className="mb-2 text-[10px] text-amber-700">
-                  La mention de désinscription est ajoutée automatiquement à l&apos;envoi.
+                  La formule d&apos;appel (civilité du contact), la signature et la mention de désinscription
+                  sont ajoutées automatiquement à l&apos;envoi — pas besoin de les écrire ici.
                 </p>
                 <div className="flex gap-2">
                   <button
@@ -433,7 +434,8 @@ export default function AgentChatWidget() {
                 )}
                 <p className="mb-2 text-[10px] text-amber-700">
                   Le 1er lot ({Math.min(pendingAction.taille_lot, pendingAction.total_cibles)} emails) part dès la
-                  confirmation. La mention de désinscription est ajoutée automatiquement à l&apos;envoi.
+                  confirmation. La formule d&apos;appel (civilité de chaque contact), la signature et la mention de
+                  désinscription sont ajoutées automatiquement à l&apos;envoi.
                 </p>
                 <div className="flex gap-2">
                   <button
