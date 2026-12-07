@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { confirmAgentPushAction } from "@/lib/agent/confirm-actions";
+import { confirmAgentPushAction, confirmAgentProspectionEmailAction } from "@/lib/agent/confirm-actions";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -18,10 +18,23 @@ type PendingPush = {
   message: string | null;
 };
 
+type PendingEmailProspection = {
+  type: "email_prospection";
+  entreprise_id: string;
+  entreprise_nom: string;
+  contact_id: string;
+  contact_nom: string;
+  objet: string;
+  corps: string;
+};
+
+type PendingAction = PendingPush | PendingEmailProspection;
+
 const QUICK_PROMPTS = [
   "Récap des RDV à venir",
   "Relances à faire suite à des push",
   "Relances à faire suite à des appels sans réponse",
+  "Relances de prospection sans réponse",
 ];
 
 // Rendu minimal des liens Markdown [texte](/chemin) générés par l'agent —
@@ -58,7 +71,9 @@ export default function AgentChatWidget() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<PendingPush | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const [draftObjet, setDraftObjet] = useState("");
+  const [draftCorps, setDraftCorps] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [confirmResult, setConfirmResult] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -91,6 +106,11 @@ export default function AgentChatWidget() {
       setMessages((cur) => [...cur, { role: "assistant", content: data.reply }]);
       if (data.pendingAction?.type === "push_candidat") {
         setPendingAction(data.pendingAction as PendingPush);
+      } else if (data.pendingAction?.type === "email_prospection") {
+        const action = data.pendingAction as PendingEmailProspection;
+        setPendingAction(action);
+        setDraftObjet(action.objet);
+        setDraftCorps(action.corps);
       }
     } catch {
       setError("Impossible de joindre l'assistant — vérifiez votre connexion.");
@@ -100,7 +120,7 @@ export default function AgentChatWidget() {
   }
 
   async function confirmPush() {
-    if (!pendingAction) return;
+    if (!pendingAction || pendingAction.type !== "push_candidat") return;
     setConfirming(true);
     try {
       const result = await confirmAgentPushAction({
@@ -112,6 +132,29 @@ export default function AgentChatWidget() {
       setConfirmResult(
         result.ok
           ? `✅ Proposition envoyée à ${pendingAction.contact_nom} (${pendingAction.entreprise_nom}).`
+          : `❌ ${result.erreur ?? "Échec de l'envoi."}`
+      );
+      if (result.ok) setPendingAction(null);
+    } catch {
+      setConfirmResult("❌ Erreur inattendue lors de l'envoi.");
+    } finally {
+      setConfirming(false);
+    }
+  }
+
+  async function confirmEmailProspection() {
+    if (!pendingAction || pendingAction.type !== "email_prospection") return;
+    setConfirming(true);
+    try {
+      const result = await confirmAgentProspectionEmailAction({
+        entrepriseId: pendingAction.entreprise_id,
+        contactId: pendingAction.contact_id,
+        objet: draftObjet,
+        corps: draftCorps,
+      });
+      setConfirmResult(
+        result.ok
+          ? `✅ Email de prospection envoyé à ${pendingAction.contact_nom} (${pendingAction.entreprise_nom}).`
           : `❌ ${result.erreur ?? "Échec de l'envoi."}`
       );
       if (result.ok) setPendingAction(null);
@@ -190,7 +233,7 @@ export default function AgentChatWidget() {
               </div>
             )}
 
-            {pendingAction && (
+            {pendingAction?.type === "push_candidat" && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
                 <p className="mb-2 font-medium">
                   Proposition prête :{" "}
@@ -213,6 +256,49 @@ export default function AgentChatWidget() {
                     className="btn btn-primary px-3 py-1 text-[11px]"
                   >
                     {confirming ? "Envoi…" : "Confirmer l'envoi"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingAction(null)}
+                    disabled={confirming}
+                    className="btn btn-secondary px-3 py-1 text-[11px]"
+                  >
+                    Annuler
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {pendingAction?.type === "email_prospection" && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                <p className="mb-2 font-medium">
+                  Brouillon de prospection — {pendingAction.contact_nom} ({pendingAction.entreprise_nom})
+                </p>
+                <p className="mb-1 text-[11px] text-amber-800">Relis et modifie si besoin avant d&apos;envoyer :</p>
+                <input
+                  type="text"
+                  value={draftObjet}
+                  onChange={(e) => setDraftObjet(e.target.value)}
+                  placeholder="Objet"
+                  className="input mb-1.5 text-xs"
+                />
+                <textarea
+                  value={draftCorps}
+                  onChange={(e) => setDraftCorps(e.target.value)}
+                  rows={6}
+                  className="input mb-2 text-xs"
+                />
+                <p className="mb-2 text-[10px] text-amber-700">
+                  La mention de désinscription est ajoutée automatiquement à l&apos;envoi.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={confirmEmailProspection}
+                    disabled={confirming || !draftObjet.trim() || !draftCorps.trim()}
+                    className="btn btn-primary px-3 py-1 text-[11px]"
+                  >
+                    {confirming ? "Envoi…" : "Envoyer"}
                   </button>
                   <button
                     type="button"

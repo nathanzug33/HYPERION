@@ -228,6 +228,7 @@ export async function updateContactAction(formData: FormData) {
       telephone: String(formData.get("telephone") ?? "") || null,
       notes: String(formData.get("notes") ?? "") || null,
       principal: formData.get("principal") === "on",
+      nePlusSolliciter: formData.get("nePlusSolliciter") === "on",
     },
   });
 

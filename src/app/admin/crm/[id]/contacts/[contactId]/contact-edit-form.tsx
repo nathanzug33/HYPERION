@@ -76,6 +76,15 @@ export default function ContactEditForm({ contact }: { contact: Contact }) {
           />
           Contact principal de l&apos;entreprise
         </label>
+        <label className="flex items-center gap-1.5 text-sm text-brand-body">
+          <input
+            type="checkbox"
+            name="nePlusSolliciter"
+            defaultChecked={contact.nePlusSolliciter}
+            className="h-4 w-4 rounded border-slate-300 text-brand-blue focus:ring-brand-blue"
+          />
+          Ne plus solliciter (désinscription prospection)
+        </label>
         <button type="submit" className="btn btn-primary px-6 py-2">
           Enregistrer
         </button>

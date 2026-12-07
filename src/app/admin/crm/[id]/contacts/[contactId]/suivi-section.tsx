@@ -45,6 +45,7 @@ const TYPE_STYLES: Record<string, string> = {
   PROPOSITION_ENVOYEE: "bg-purple-50 text-purple-700",
   CONTRAT_SIGNE: "bg-brand-green/10 text-brand-green",
   STATUT: "bg-brand-green/10 text-brand-green",
+  PROSPECTION_ENVOYEE: "bg-indigo-50 text-indigo-700",
 };
 
 function candidatLabel(c: CandidatOption): string {

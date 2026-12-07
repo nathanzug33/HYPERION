@@ -177,6 +177,11 @@ export const SUIVI_COMMERCIAL_TYPE = {
   PROPOSITION_ENVOYEE: "PROPOSITION_ENVOYEE",
   CONTRAT_SIGNE: "CONTRAT_SIGNE",
   STATUT: "STATUT", // généré automatiquement, jamais saisi manuellement
+  // Email de prospection envoyé par l'agent IA (après confirmation
+  // explicite de l'utilisateur) — jamais saisi manuellement, même
+  // traitement que STATUT. Sert aussi de marqueur pour détecter les
+  // relances dues (voir relances_prospection_sans_reponse).
+  PROSPECTION_ENVOYEE: "PROSPECTION_ENVOYEE",
 } as const;
 export type SuiviCommercialType =
   (typeof SUIVI_COMMERCIAL_TYPE)[keyof typeof SUIVI_COMMERCIAL_TYPE];
@@ -191,6 +196,7 @@ export const SUIVI_COMMERCIAL_TYPE_LABELS: Record<SuiviCommercialType, string> =
   PROPOSITION_ENVOYEE: "Proposition envoyée",
   CONTRAT_SIGNE: "Contrat signé",
   STATUT: "Changement de statut",
+  PROSPECTION_ENVOYEE: "Email de prospection envoyé",
 };
 
 export const SUIVI_COMMERCIAL_TYPE_SAISISSABLES = [

@@ -79,13 +79,13 @@ export async function POST(request: Request) {
         } catch (err) {
           result = { ok: false, erreur: err instanceof Error ? err.message : "Erreur inattendue." };
         }
-        if (
-          tu.name === "preparer_push_candidat" &&
-          result !== null &&
-          typeof result === "object" &&
-          (result as { ok?: boolean }).ok
-        ) {
+        const resultOk =
+          result !== null && typeof result === "object" && (result as { ok?: boolean }).ok;
+        if (tu.name === "preparer_push_candidat" && resultOk) {
           pendingAction = { type: "push_candidat", ...(result as Record<string, unknown>) };
+        }
+        if (tu.name === "preparer_email_prospection" && resultOk) {
+          pendingAction = { type: "email_prospection", ...(result as Record<string, unknown>) };
         }
         toolResults.push({
           type: "tool_result",

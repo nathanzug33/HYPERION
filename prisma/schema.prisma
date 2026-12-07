@@ -489,6 +489,13 @@ model Contact {
   notes     String?
   principal Boolean @default(false)
 
+  // Opt-out de prospection commerciale (CPCE art. L34-5 : la prospection
+  // B2B par email est autorisée sans consentement préalable, mais doit
+  // cesser dès qu'un contact le demande). Coché manuellement par le staff
+  // (ex. réponse "STOP") ou empêche l'agent IA de proposer un nouvel email
+  // de prospection — n'affecte aucun autre type de suivi.
+  nePlusSolliciter Boolean @default(false)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

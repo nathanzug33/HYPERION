@@ -362,6 +362,119 @@ async function preparerPushCandidat(
 }
 
 // ---------------------------------------------------------------------------
+// Email de prospection — résolution/validation + texte déjà rédigé par le
+// modèle (objet/corps passés en entrée de l'outil), SANS envoi ici (voir
+// confirm-actions.ts pour l'envoi réel, après confirmation explicite de
+// l'utilisateur dans l'interface, et l'ajout automatique de la mention de
+// désinscription obligatoire).
+// ---------------------------------------------------------------------------
+
+async function relancesProspectionSansReponse(user: SessionUser) {
+  const envois = await prisma.suiviCommercial.findMany({
+    where: { type: SUIVI_COMMERCIAL_TYPE.PROSPECTION_ENVOYEE, entreprise: entrepriseVisibilityWhere(user) },
+    select: {
+      id: true,
+      contactId: true,
+      createdAt: true,
+      entreprise: { select: { nom: true } },
+      contact: { select: { prenom: true, nom: true, nePlusSolliciter: true } },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 300,
+  });
+  const flags = await computeRelanceFlags(
+    envois.map((e) => ({ id: e.id, contactId: e.contactId, createdAt: e.createdAt }))
+  );
+  const aRelancer = envois.filter((e) => flags.get(e.id) && !e.contact?.nePlusSolliciter);
+  return {
+    total: aRelancer.length,
+    a_relancer: aRelancer.map((e) => ({
+      entreprise: e.entreprise.nom,
+      contact: e.contact ? `${e.contact.prenom} ${e.contact.nom}` : null,
+      jours_depuis_envoi: Math.floor((Date.now() - e.createdAt.getTime()) / 86400000),
+    })),
+  };
+}
+
+async function preparerEmailProspection(
+  input: { entreprise_nom: string; contact_nom?: string; objet: string; corps: string },
+  user: SessionUser
+) {
+  const entreprises = await prisma.entreprise.findMany({
+    where: { ...entrepriseVisibilityWhere(user), nom: { contains: input.entreprise_nom, mode: "insensitive" } },
+    select: {
+      id: true,
+      nom: true,
+      contacts: { select: { id: true, prenom: true, nom: true, email: true, principal: true, nePlusSolliciter: true } },
+    },
+  });
+  if (entreprises.length === 0) {
+    return { ok: false, erreur: `Aucune entreprise trouvée pour "${input.entreprise_nom}".` };
+  }
+  if (entreprises.length > 1) {
+    return {
+      ok: false,
+      erreur: `Plusieurs entreprises correspondent à "${input.entreprise_nom}" : ${entreprises
+        .map((e) => e.nom)
+        .join(", ")}. Précise laquelle.`,
+    };
+  }
+  const entreprise = entreprises[0];
+  const contactsEligibles = entreprise.contacts.filter((c) => c.email && !c.nePlusSolliciter);
+  if (contactsEligibles.length === 0) {
+    const aEteDesinscrit = entreprise.contacts.some((c) => c.nePlusSolliciter);
+    return {
+      ok: false,
+      erreur: aEteDesinscrit
+        ? `Le seul interlocuteur chez ${entreprise.nom} a demandé à ne plus être sollicité — impossible de proposer un email de prospection.`
+        : `Aucun interlocuteur avec email chez ${entreprise.nom}.`,
+    };
+  }
+
+  let contact: (typeof contactsEligibles)[number];
+  if (input.contact_nom) {
+    const q = input.contact_nom.toLowerCase();
+    const matches = contactsEligibles.filter((c) => `${c.prenom} ${c.nom}`.toLowerCase().includes(q));
+    if (matches.length === 0) {
+      return { ok: false, erreur: `Aucun interlocuteur éligible nommé "${input.contact_nom}" chez ${entreprise.nom}.` };
+    }
+    if (matches.length > 1) {
+      return {
+        ok: false,
+        erreur: `Plusieurs interlocuteurs correspondent à "${input.contact_nom}" chez ${entreprise.nom} : ${matches
+          .map((m) => `${m.prenom} ${m.nom}`)
+          .join(", ")}.`,
+      };
+    }
+    contact = matches[0];
+  } else if (contactsEligibles.length === 1) {
+    contact = contactsEligibles[0];
+  } else {
+    const principal = contactsEligibles.find((c) => c.principal);
+    if (!principal) {
+      return {
+        ok: false,
+        erreur: `Plusieurs interlocuteurs chez ${entreprise.nom} (${contactsEligibles
+          .map((c) => `${c.prenom} ${c.nom}`)
+          .join(", ")}) — précise lequel.`,
+      };
+    }
+    contact = principal;
+  }
+
+  return {
+    ok: true,
+    entreprise_id: entreprise.id,
+    entreprise_nom: entreprise.nom,
+    contact_id: contact.id,
+    contact_nom: `${contact.prenom} ${contact.nom}`,
+    objet: input.objet,
+    corps: input.corps,
+    note: "Brouillon prêt, en attente de relecture/modification et de confirmation explicite de l'utilisateur avant tout envoi réel.",
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Déclaration des outils (schéma exposé au modèle) + dispatcher
 // ---------------------------------------------------------------------------
 
@@ -445,6 +558,34 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       required: ["entreprise_nom"],
     },
   },
+  {
+    name: "relances_prospection_sans_reponse",
+    description:
+      "Liste les emails de prospection envoyés depuis plus de 7 jours sans aucun suivi enregistré depuis — donc à relancer. Exclut automatiquement les contacts ayant demandé à ne plus être sollicités.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "preparer_email_prospection",
+    description:
+      "Rédige et résout un email de prospection commerciale vers un interlocuteur d'une entreprise cliente, SANS rien envoyer. Toi (le modèle) rédiges l'objet et le corps du mail, personnalisés (secteur, poste de l'interlocuteur, besoin connu le cas échéant) — reste factuel et professionnel, pas d'affirmation inventée sur l'entreprise. N'ajoute PAS de mention de désinscription toi-même, elle est ajoutée automatiquement avant l'envoi. L'envoi réel n'a lieu que si l'utilisateur relit, modifie si besoin, et confirme explicitement via l'interface — après cet outil, dis que le brouillon est prêt pour relecture, ne dis jamais \"c'est envoyé\".",
+    input_schema: {
+      type: "object",
+      properties: {
+        entreprise_nom: { type: "string", description: "Nom (ou fragment du nom) de l'entreprise cliente visée" },
+        contact_nom: {
+          type: "string",
+          description: "Nom de l'interlocuteur visé, si précisé par l'utilisateur ou si l'entreprise en a plusieurs",
+        },
+        objet: { type: "string", description: "Objet de l'email, rédigé par toi" },
+        corps: {
+          type: "string",
+          description:
+            "Corps de l'email en texte brut (paragraphes séparés par des sauts de ligne), rédigé par toi — sans salutation finale ni signature, ajoutées automatiquement à l'envoi.",
+        },
+      },
+      required: ["entreprise_nom", "objet", "corps"],
+    },
+  },
 ];
 
 export async function executeAgentTool(name: string, input: unknown, user: SessionUser): Promise<unknown> {
@@ -488,6 +629,24 @@ export async function executeAgentTool(name: string, input: unknown, user: Sessi
           entreprise_nom: params.entreprise_nom,
           contact_nom: typeof params.contact_nom === "string" ? params.contact_nom : undefined,
           message: typeof params.message === "string" ? params.message : undefined,
+        },
+        user
+      );
+    case "relances_prospection_sans_reponse":
+      return relancesProspectionSansReponse(user);
+    case "preparer_email_prospection":
+      if (typeof params.entreprise_nom !== "string") {
+        return { ok: false, erreur: "entreprise_nom requis." };
+      }
+      if (typeof params.objet !== "string" || typeof params.corps !== "string") {
+        return { ok: false, erreur: "objet et corps requis." };
+      }
+      return preparerEmailProspection(
+        {
+          entreprise_nom: params.entreprise_nom,
+          contact_nom: typeof params.contact_nom === "string" ? params.contact_nom : undefined,
+          objet: params.objet,
+          corps: params.corps,
         },
         user
       );

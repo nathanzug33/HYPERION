@@ -5,7 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { requireStaff } from "@/lib/guards";
 import { canAccessEntreprise } from "@/lib/crm-access";
 import { getValidAccessToken } from "@/lib/google-oauth";
-import { DISPONIBILITE_LABELS, type Disponibilite } from "@/lib/constants";
+import { sendGmailMessage } from "@/lib/google-gmail";
+import { DISPONIBILITE_LABELS, SUIVI_COMMERCIAL_TYPE, type Disponibilite } from "@/lib/constants";
 import { buildDcForConsultant, resolveSenderInfo, sendPushEmailAndLog } from "@/lib/push-core";
 import { competencesKeywords, formatLocalisation } from "@/lib/push-format";
 
@@ -57,6 +58,79 @@ export async function confirmAgentPushAction(params: {
   if (!ok) return { ok: false, erreur: "Échec de l'envoi (email manquant ou erreur technique)." };
 
   revalidatePath(`/admin/consultants/${params.consultantId}`);
+  revalidatePath(`/admin/crm/${params.entrepriseId}`);
+  revalidatePath(`/admin/crm/${params.entrepriseId}/contacts/${params.contactId}`);
+  revalidatePath("/admin/crm/activites");
+
+  return { ok: true };
+}
+
+/** Envoie l'email de prospection préparé par l'agent IA (outil
+ * preparer_email_prospection) — appelé uniquement après confirmation
+ * explicite (et relecture/modification possible) de l'utilisateur dans le
+ * chat. La mention de désinscription est ajoutée ici, systématiquement,
+ * jamais laissée à la charge du modèle (CPCE art. L34-5 : obligatoire sur
+ * toute prospection commerciale par email). */
+export async function confirmAgentProspectionEmailAction(params: {
+  entrepriseId: string;
+  contactId: string;
+  objet: string;
+  corps: string;
+}): Promise<{ ok: boolean; erreur?: string }> {
+  const session = await requireStaff();
+
+  const entreprise = await prisma.entreprise.findUnique({ where: { id: params.entrepriseId } });
+  if (!entreprise || !canAccessEntreprise(session.user, entreprise)) {
+    return { ok: false, erreur: "Entreprise introuvable ou inaccessible." };
+  }
+  const contact = await prisma.contact.findUnique({ where: { id: params.contactId } });
+  if (!contact || contact.entrepriseId !== params.entrepriseId || !contact.email) {
+    return { ok: false, erreur: "Interlocuteur introuvable ou sans email." };
+  }
+  // Re-vérifié ici (pas seulement à la préparation par l'outil) : l'opt-out
+  // a pu être coché entre temps.
+  if (contact.nePlusSolliciter) {
+    return { ok: false, erreur: "Cet interlocuteur a demandé à ne plus être sollicité." };
+  }
+
+  const [googleAccessToken, sender] = await Promise.all([
+    getValidAccessToken(session.user.id),
+    resolveSenderInfo(session.user.id),
+  ]);
+  if (!googleAccessToken) {
+    return { ok: false, erreur: "Compte Google non connecté — voir /admin/profil." };
+  }
+
+  const corpsHtml = params.corps
+    .split(/\n{2,}/)
+    .map((p) => `<p>${p.replace(/\n/g, "<br/>")}</p>`)
+    .join("");
+  const signatureLigne = [sender.poste, sender.telephone].filter(Boolean).join(" · ");
+  const bodyHtml = `${corpsHtml}
+    <p>Cordialement,<br/>${sender.name}${signatureLigne ? `<br/>${signatureLigne}` : ""}${
+      sender.email ? `<br/>${sender.email}` : ""
+    }</p>
+    <p style="font-size:11px;color:#888;margin-top:24px;">Hyperion Group vous contacte dans le cadre d'une prospection commerciale B2B. Pour ne plus recevoir de sollicitation de notre part, répondez simplement "STOP" à cet email.</p>`;
+
+  const sent = await sendGmailMessage(googleAccessToken, {
+    to: contact.email,
+    subject: params.objet,
+    bodyHtml,
+  });
+  if (!sent) return { ok: false, erreur: "Échec de l'envoi (erreur technique Gmail)." };
+
+  await prisma.suiviCommercial.create({
+    data: {
+      entrepriseId: params.entrepriseId,
+      contactId: params.contactId,
+      type: SUIVI_COMMERCIAL_TYPE.PROSPECTION_ENVOYEE,
+      titre: params.objet,
+      notes: params.corps,
+      fait: true,
+      createdById: session.user.id,
+    },
+  });
+
   revalidatePath(`/admin/crm/${params.entrepriseId}`);
   revalidatePath(`/admin/crm/${params.entrepriseId}/contacts/${params.contactId}`);
   revalidatePath("/admin/crm/activites");
