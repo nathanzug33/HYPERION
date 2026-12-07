@@ -83,6 +83,7 @@ model User {
   consultationLogs         ConsultationLog[]
   resetTokens              PasswordResetToken[]
   savedLists               SavedList[]
+  campagnesProspectionCreees CampagneProspection[]
 
   @@index([role])
   @@index([clientOrganizationId])
@@ -501,6 +502,7 @@ model Contact {
 
   suivis  SuiviCommercial[]
   besoins Besoin[]
+  campagnesCibles CampagneProspectionCible[]
 
   @@index([entrepriseId])
 }
@@ -997,4 +999,55 @@ model ConsultationLog {
   @@index([userId])
   @@index([consultantId])
   @@index([createdAt])
+}
+
+// Campagne de mailing de masse de prospection — segment de contacts CRM
+// ciblés (jamais contactés en prospection au préalable), template
+// personnalisé par fusion ({prenom}/{nom}/{entreprise}/{fonction}
+// substitués à l'envoi), envoyée par lots successifs. Pas de cron pour
+// l'instant (voir discussion produit) : chaque lot est déclenché
+// explicitement par l'utilisateur via l'agent IA (voir agent/tools.ts et
+// agent/confirm-actions.ts) — jamais créée ni pilotée par un formulaire
+// classique.
+model CampagneProspection {
+  id    String @id @default(cuid())
+  nom   String
+  objet String
+  corps String
+
+  statut    String @default("BROUILLON") // BROUILLON | EN_COURS | TERMINEE | ANNULEE
+  tailleLot Int    @default(35)
+
+  createdById String
+  createdBy   User   @relation(fields: [createdById], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  cibles CampagneProspectionCible[]
+
+  @@index([createdById])
+}
+
+// Une ligne par contact ciblé par une campagne — fige la liste au moment de
+// la création (pas re-dérivée du filtre à chaque lot, pour ne jamais
+// recontacter deux fois la même personne au sein d'une même campagne, ni en
+// inclure de nouvelles arrivées en cours de route).
+model CampagneProspectionCible {
+  id String @id @default(cuid())
+
+  campagneId String
+  campagne   CampagneProspection @relation(fields: [campagneId], references: [id], onDelete: Cascade)
+  contactId  String
+  contact    Contact             @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  statut   String    @default("EN_ATTENTE") // EN_ATTENTE | ENVOYE | ECHEC | EXCLU (opt-out survenu entre temps)
+  envoyeLe DateTime?
+  erreur   String?
+
+  createdAt DateTime @default(now())
+
+  @@unique([campagneId, contactId])
+  @@index([campagneId])
+  @@index([contactId])
 }

@@ -1,7 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { confirmAgentPushAction, confirmAgentProspectionEmailAction } from "@/lib/agent/confirm-actions";
+import {
+  confirmAgentPushAction,
+  confirmAgentProspectionEmailAction,
+  confirmLancerCampagneProspectionAction,
+  confirmEnvoyerLotCampagneAction,
+} from "@/lib/agent/confirm-actions";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -28,13 +33,39 @@ type PendingEmailProspection = {
   corps: string;
 };
 
-type PendingAction = PendingPush | PendingEmailProspection;
+type PendingCampagneProspection = {
+  type: "campagne_prospection";
+  nom: string;
+  objet: string;
+  corps: string;
+  secteur_categorie: string | null;
+  industrie_label: string | null;
+  fonction_contient: string | null;
+  taille_lot: number;
+  total_cibles: number;
+  exemples: { destinataire: string; objet: string; corps: string }[];
+};
+
+type PendingLotCampagne = {
+  type: "lot_campagne";
+  campagne_id: string;
+  campagne_nom: string;
+  lot_a_envoyer: number;
+  en_attente_apres: number;
+};
+
+type PendingAction =
+  | PendingPush
+  | PendingEmailProspection
+  | PendingCampagneProspection
+  | PendingLotCampagne;
 
 const QUICK_PROMPTS = [
   "Récap des RDV à venir",
   "Relances à faire suite à des push",
   "Relances à faire suite à des appels sans réponse",
   "Relances de prospection sans réponse",
+  "Quelles campagnes de prospection tu me proposes ?",
 ];
 
 // Rendu minimal des liens Markdown [texte](/chemin) générés par l'agent —
@@ -111,6 +142,13 @@ export default function AgentChatWidget() {
         setPendingAction(action);
         setDraftObjet(action.objet);
         setDraftCorps(action.corps);
+      } else if (data.pendingAction?.type === "campagne_prospection") {
+        const action = data.pendingAction as PendingCampagneProspection;
+        setPendingAction(action);
+        setDraftObjet(action.objet);
+        setDraftCorps(action.corps);
+      } else if (data.pendingAction?.type === "lot_campagne") {
+        setPendingAction(data.pendingAction as PendingLotCampagne);
       }
     } catch {
       setError("Impossible de joindre l'assistant — vérifiez votre connexion.");
@@ -160,6 +198,54 @@ export default function AgentChatWidget() {
       if (result.ok) setPendingAction(null);
     } catch {
       setConfirmResult("❌ Erreur inattendue lors de l'envoi.");
+    } finally {
+      setConfirming(false);
+    }
+  }
+
+  async function confirmLancerCampagne() {
+    if (!pendingAction || pendingAction.type !== "campagne_prospection") return;
+    setConfirming(true);
+    try {
+      const result = await confirmLancerCampagneProspectionAction({
+        nom: pendingAction.nom,
+        objet: draftObjet,
+        corps: draftCorps,
+        secteurCategorie: pendingAction.secteur_categorie ?? undefined,
+        industrieLabel: pendingAction.industrie_label ?? undefined,
+        fonctionContient: pendingAction.fonction_contient ?? undefined,
+        tailleLot: pendingAction.taille_lot,
+      });
+      setConfirmResult(
+        result.ok
+          ? `✅ Campagne "${pendingAction.nom}" lancée — ${result.envoyes} email(s) envoyé(s)${
+              result.echecs ? `, ${result.echecs} échec(s)` : ""
+            }${result.restants ? `, ${result.restants} en attente pour le(s) prochain(s) lot(s)` : ", terminée"}.`
+          : `❌ ${result.erreur ?? "Échec du lancement."}`
+      );
+      if (result.ok) setPendingAction(null);
+    } catch {
+      setConfirmResult("❌ Erreur inattendue lors du lancement de la campagne.");
+    } finally {
+      setConfirming(false);
+    }
+  }
+
+  async function confirmLotCampagne() {
+    if (!pendingAction || pendingAction.type !== "lot_campagne") return;
+    setConfirming(true);
+    try {
+      const result = await confirmEnvoyerLotCampagneAction({ campagneId: pendingAction.campagne_id });
+      setConfirmResult(
+        result.ok
+          ? `✅ Lot envoyé pour "${pendingAction.campagne_nom}" — ${result.envoyes} email(s) envoyé(s)${
+              result.echecs ? `, ${result.echecs} échec(s)` : ""
+            }${result.restants ? `, ${result.restants} en attente` : ", campagne terminée"}.`
+          : `❌ ${result.erreur ?? "Échec de l'envoi du lot."}`
+      );
+      if (result.ok) setPendingAction(null);
+    } catch {
+      setConfirmResult("❌ Erreur inattendue lors de l'envoi du lot.");
     } finally {
       setConfirming(false);
     }
@@ -299,6 +385,94 @@ export default function AgentChatWidget() {
                     className="btn btn-primary px-3 py-1 text-[11px]"
                   >
                     {confirming ? "Envoi…" : "Envoyer"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingAction(null)}
+                    disabled={confirming}
+                    className="btn btn-secondary px-3 py-1 text-[11px]"
+                  >
+                    Annuler
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {pendingAction?.type === "campagne_prospection" && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                <p className="mb-2 font-medium">
+                  Campagne &quot;{pendingAction.nom}&quot; — {pendingAction.total_cibles} destinataire
+                  {pendingAction.total_cibles > 1 ? "s" : ""} jamais prospecté
+                  {pendingAction.total_cibles > 1 ? "s" : ""}, par lot de {pendingAction.taille_lot}
+                </p>
+                <p className="mb-1 text-[11px] text-amber-800">
+                  Template (même objet/corps pour tous, personnalisé automatiquement) :
+                </p>
+                <input
+                  type="text"
+                  value={draftObjet}
+                  onChange={(e) => setDraftObjet(e.target.value)}
+                  placeholder="Objet"
+                  className="input mb-1.5 text-xs"
+                />
+                <textarea
+                  value={draftCorps}
+                  onChange={(e) => setDraftCorps(e.target.value)}
+                  rows={6}
+                  className="input mb-2 text-xs"
+                />
+                {pendingAction.exemples.length > 0 && (
+                  <div className="mb-2 space-y-1.5 rounded-lg border border-amber-200 bg-white/60 p-2">
+                    <p className="text-[10px] font-medium text-amber-800">Aperçu personnalisé (exemples) :</p>
+                    {pendingAction.exemples.map((ex, i) => (
+                      <div key={i} className="text-[10px] text-amber-900">
+                        <span className="font-medium">{ex.destinataire}</span> — {ex.objet}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className="mb-2 text-[10px] text-amber-700">
+                  Le 1er lot ({Math.min(pendingAction.taille_lot, pendingAction.total_cibles)} emails) part dès la
+                  confirmation. La mention de désinscription est ajoutée automatiquement à l&apos;envoi.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={confirmLancerCampagne}
+                    disabled={confirming || !draftObjet.trim() || !draftCorps.trim()}
+                    className="btn btn-primary px-3 py-1 text-[11px]"
+                  >
+                    {confirming ? "Envoi…" : "Lancer la campagne"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingAction(null)}
+                    disabled={confirming}
+                    className="btn btn-secondary px-3 py-1 text-[11px]"
+                  >
+                    Annuler
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {pendingAction?.type === "lot_campagne" && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                <p className="mb-2 font-medium">
+                  Prochain lot de &quot;{pendingAction.campagne_nom}&quot; : {pendingAction.lot_a_envoyer} email(s)
+                  {pendingAction.en_attente_apres > 0
+                    ? ` (${pendingAction.en_attente_apres} resteront en attente après)`
+                    : " (dernier lot, la campagne sera terminée)"}
+                  .
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={confirmLotCampagne}
+                    disabled={confirming}
+                    className="btn btn-primary px-3 py-1 text-[11px]"
+                  >
+                    {confirming ? "Envoi…" : "Envoyer ce lot"}
                   </button>
                   <button
                     type="button"

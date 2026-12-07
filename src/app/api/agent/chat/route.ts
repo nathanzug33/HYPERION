@@ -87,6 +87,12 @@ export async function POST(request: Request) {
         if (tu.name === "preparer_email_prospection" && resultOk) {
           pendingAction = { type: "email_prospection", ...(result as Record<string, unknown>) };
         }
+        if (tu.name === "proposer_campagne_prospection" && resultOk) {
+          pendingAction = { type: "campagne_prospection", ...(result as Record<string, unknown>) };
+        }
+        if (tu.name === "preparer_lot_suivant_campagne" && resultOk) {
+          pendingAction = { type: "lot_campagne", ...(result as Record<string, unknown>) };
+        }
         toolResults.push({
           type: "tool_result",
           tool_use_id: tu.id,

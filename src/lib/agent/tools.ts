@@ -4,6 +4,7 @@ import { consultantVisibilityWhere } from "@/lib/consultant-access";
 import { entrepriseVisibilityWhere } from "@/lib/crm-access";
 import { computeRelanceFlags } from "@/lib/relance";
 import { extractKeywords, buildCandidateKeywords } from "@/lib/poste-match";
+import { resolveCiblesEligibles, personnaliserTexte } from "@/lib/campagne-prospection";
 import {
   DISPONIBILITE,
   DISPONIBILITE_LABELS,
@@ -475,6 +476,152 @@ async function preparerEmailProspection(
 }
 
 // ---------------------------------------------------------------------------
+// Campagnes de mailing de masse — analyse de segments, proposition (sans
+// rien persister), suivi des campagnes déjà lancées. L'envoi réel (création
+// + premier lot, ou lot suivant) n'a lieu que via confirm-actions.ts, après
+// confirmation explicite de l'utilisateur.
+// ---------------------------------------------------------------------------
+
+async function analyserSegmentsProspection(user: SessionUser) {
+  const cibles = await resolveCiblesEligibles({}, user);
+
+  const parSecteur = new Map<string, number>();
+  const parFonction = new Map<string, number>();
+  for (const c of cibles) {
+    // Le secteur n'est pas sur la cible elle-même (voir resolveCiblesEligibles,
+    // qui ne le renvoie pas) : on le redérive via un second passage léger.
+    const fonctionKey = (c.fonction ?? "Non renseignée").trim();
+    parFonction.set(fonctionKey, (parFonction.get(fonctionKey) ?? 0) + 1);
+  }
+  const entreprises = await prisma.entreprise.findMany({
+    where: { id: { in: Array.from(new Set(cibles.map((c) => c.entrepriseId))) } },
+    select: { id: true, secteurCategorie: true },
+  });
+  const secteurParEntreprise = new Map(entreprises.map((e) => [e.id, e.secteurCategorie]));
+  for (const c of cibles) {
+    const secteur = secteurParEntreprise.get(c.entrepriseId) ?? "Non renseigné";
+    parSecteur.set(secteur, (parSecteur.get(secteur) ?? 0) + 1);
+  }
+
+  const topFonctions = Array.from(parFonction.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12)
+    .map(([fonction, total]) => ({ fonction, total }));
+
+  return {
+    total_cibles_jamais_prospectees: cibles.length,
+    par_secteur: Array.from(parSecteur.entries()).map(([secteur, total]) => ({ secteur, total })),
+    top_fonctions: topFonctions,
+    note: "Ces contacts n'ont jamais reçu d'email de prospection. Propose des segments (secteur et/ou mot-clé de fonction) à l'utilisateur à partir de ces chiffres, avant de préparer une campagne.",
+  };
+}
+
+async function proposerCampagneProspection(
+  input: {
+    nom: string;
+    objet: string;
+    corps: string;
+    secteur_categorie?: string;
+    industrie_label?: string;
+    fonction_contient?: string;
+    taille_lot?: number;
+  },
+  user: SessionUser
+) {
+  if (!input.corps.includes("{prenom}")) {
+    return {
+      ok: false,
+      erreur: "Le corps du template doit utiliser au moins {prenom} pour rester personnalisé (aussi disponibles : {nom}, {entreprise}, {fonction}).",
+    };
+  }
+  const cibles = await resolveCiblesEligibles(
+    {
+      secteurCategorie: input.secteur_categorie,
+      industrieLabel: input.industrie_label,
+      fonctionContient: input.fonction_contient,
+    },
+    user
+  );
+  if (cibles.length === 0) {
+    return { ok: false, erreur: "Aucun contact éligible pour ce filtre (déjà prospectés, opt-out, ou filtre trop restrictif)." };
+  }
+
+  const exemples = cibles.slice(0, 3).map((c) => ({
+    destinataire: `${c.prenom} ${c.nom} (${c.entrepriseNom})`,
+    objet: personnaliserTexte(input.objet, c),
+    corps: personnaliserTexte(input.corps, c),
+  }));
+
+  return {
+    ok: true,
+    nom: input.nom,
+    objet: input.objet,
+    corps: input.corps,
+    secteur_categorie: input.secteur_categorie ?? null,
+    industrie_label: input.industrie_label ?? null,
+    fonction_contient: input.fonction_contient ?? null,
+    taille_lot: Math.min(Math.max(input.taille_lot ?? 35, 5), 50),
+    total_cibles: cibles.length,
+    exemples,
+    note: "Campagne proposée, rien n'est encore créé ni envoyé — en attente de confirmation explicite de l'utilisateur (le 1er lot partira dès la confirmation).",
+  };
+}
+
+async function listerCampagnesProspection(user: SessionUser) {
+  const campagnes = await prisma.campagneProspection.findMany({
+    where: { createdById: user.id },
+    orderBy: { createdAt: "desc" },
+    include: { cibles: { select: { statut: true } } },
+    take: 20,
+  });
+  return {
+    campagnes: campagnes.map((c) => {
+      const envoyes = c.cibles.filter((t) => t.statut === "ENVOYE").length;
+      const enAttente = c.cibles.filter((t) => t.statut === "EN_ATTENTE").length;
+      return {
+        id: c.id,
+        nom: c.nom,
+        statut: c.statut,
+        total_cibles: c.cibles.length,
+        envoyes,
+        en_attente: enAttente,
+        taille_lot: c.tailleLot,
+      };
+    }),
+  };
+}
+
+async function preparerLotSuivantCampagne(input: { campagne_nom: string }, user: SessionUser) {
+  const campagnes = await prisma.campagneProspection.findMany({
+    where: { createdById: user.id, nom: { contains: input.campagne_nom, mode: "insensitive" } },
+    include: { cibles: { select: { statut: true } } },
+  });
+  if (campagnes.length === 0) {
+    return { ok: false, erreur: `Aucune campagne trouvée pour "${input.campagne_nom}".` };
+  }
+  if (campagnes.length > 1) {
+    return {
+      ok: false,
+      erreur: `Plusieurs campagnes correspondent à "${input.campagne_nom}" : ${campagnes.map((c) => c.nom).join(", ")}.`,
+    };
+  }
+  const campagne = campagnes[0];
+  const enAttente = campagne.cibles.filter((t) => t.statut === "EN_ATTENTE").length;
+  if (enAttente === 0) {
+    return { ok: false, erreur: `La campagne "${campagne.nom}" n'a plus aucune cible en attente — elle est terminée.` };
+  }
+  return {
+    ok: true,
+    campagne_id: campagne.id,
+    campagne_nom: campagne.nom,
+    taille_lot: campagne.tailleLot,
+    lot_a_envoyer: Math.min(campagne.tailleLot, enAttente),
+    en_attente_apres: Math.max(enAttente - campagne.tailleLot, 0),
+    note: "Lot prêt, en attente de confirmation explicite de l'utilisateur avant tout envoi réel.",
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Déclaration des outils (schéma exposé au modèle) + dispatcher
 // ---------------------------------------------------------------------------
 
@@ -586,6 +733,55 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       required: ["entreprise_nom", "objet", "corps"],
     },
   },
+  {
+    name: "analyser_segments_prospection",
+    description:
+      "Analyse le CRM pour repérer des opportunités de campagne de mailing de masse : regroupe les contacts jamais prospectés (email renseigné, pas d'opt-out, entreprise pas déjà cliente) par secteur (INDUSTRIE/DIGITAL) et par fonction. Utilise cet outil quand l'utilisateur demande des idées/suggestions de campagne, avant de proposer un segment précis.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "proposer_campagne_prospection",
+    description:
+      "Prépare une campagne de mailing de masse sur un segment de contacts CRM jamais prospectés, SANS rien créer ni envoyer. Toi (le modèle) rédiges un objet et un corps de template personnalisé par fusion — utilise impérativement {prenom} (et {nom}/{entreprise}/{fonction} si utile) plutôt qu'un texte figé, puisque le même template sert à tous les destinataires du segment. Reste factuel, professionnel, adapté à la fonction/au secteur ciblé. N'ajoute PAS de mention de désinscription toi-même, elle est ajoutée automatiquement à l'envoi. Rien n'est envoyé tant que l'utilisateur n'a pas confirmé explicitement dans l'interface (le premier lot part à ce moment-là) — dis que la campagne est prête à valider, jamais \"c'est envoyé\" ou \"la campagne tourne\".",
+    input_schema: {
+      type: "object",
+      properties: {
+        nom: { type: "string", description: "Nom court de la campagne (ex. 'DSI industrie - novembre')" },
+        objet: { type: "string", description: "Objet de l'email, rédigé par toi, peut utiliser {prenom}/{entreprise}" },
+        corps: {
+          type: "string",
+          description:
+            "Corps en texte brut (paragraphes séparés par des sauts de ligne), avec au moins {prenom} — sans salutation finale ni signature, ajoutées automatiquement à l'envoi.",
+        },
+        secteur_categorie: { type: "string", description: "Filtre optionnel : 'INDUSTRIE' ou 'DIGITAL'" },
+        industrie_label: { type: "string", description: "Filtre optionnel : sous-secteur (ex. 'Aéronautique')" },
+        fonction_contient: {
+          type: "string",
+          description: "Filtre optionnel : mot-clé de fonction (ex. 'DSI', 'qualité', 'ingénierie')",
+        },
+        taille_lot: { type: "integer", description: "Taille d'un lot d'envoi (défaut 35, max 50)" },
+      },
+      required: ["nom", "objet", "corps"],
+    },
+  },
+  {
+    name: "lister_campagnes_prospection",
+    description:
+      "Liste les campagnes de mailing de masse déjà créées par l'utilisateur, avec leur statut et leur progression (envoyés / en attente). Utilise cet outil quand l'utilisateur demande où en sont ses campagnes.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "preparer_lot_suivant_campagne",
+    description:
+      "Prépare l'envoi du prochain lot d'une campagne déjà créée, SANS rien envoyer. Utilise cet outil quand l'utilisateur demande d'envoyer la suite d'une campagne en cours.",
+    input_schema: {
+      type: "object",
+      properties: {
+        campagne_nom: { type: "string", description: "Nom (ou fragment du nom) de la campagne" },
+      },
+      required: ["campagne_nom"],
+    },
+  },
 ];
 
 export async function executeAgentTool(name: string, input: unknown, user: SessionUser): Promise<unknown> {
@@ -650,6 +846,31 @@ export async function executeAgentTool(name: string, input: unknown, user: Sessi
         },
         user
       );
+    case "analyser_segments_prospection":
+      return analyserSegmentsProspection(user);
+    case "proposer_campagne_prospection":
+      if (typeof params.nom !== "string" || typeof params.objet !== "string" || typeof params.corps !== "string") {
+        return { ok: false, erreur: "nom, objet et corps requis." };
+      }
+      return proposerCampagneProspection(
+        {
+          nom: params.nom,
+          objet: params.objet,
+          corps: params.corps,
+          secteur_categorie: typeof params.secteur_categorie === "string" ? params.secteur_categorie : undefined,
+          industrie_label: typeof params.industrie_label === "string" ? params.industrie_label : undefined,
+          fonction_contient: typeof params.fonction_contient === "string" ? params.fonction_contient : undefined,
+          taille_lot: typeof params.taille_lot === "number" ? params.taille_lot : undefined,
+        },
+        user
+      );
+    case "lister_campagnes_prospection":
+      return listerCampagnesProspection(user);
+    case "preparer_lot_suivant_campagne":
+      if (typeof params.campagne_nom !== "string") {
+        return { ok: false, erreur: "campagne_nom requis." };
+      }
+      return preparerLotSuivantCampagne({ campagne_nom: params.campagne_nom }, user);
     default:
       return { ok: false, erreur: `Outil inconnu : ${name}.` };
   }
